@@ -2,7 +2,7 @@ import { parser } from "stream-json";
 import { streamObject } from "stream-json/streamers/StreamObject";
 import { chain } from "stream-chain";
 import crypto from "crypto";
-import { mkdir, rename } from "node:fs/promises";
+import { mkdir, rename, readdir, unlink, rmdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 
 interface ExtractOptions {
@@ -24,8 +24,8 @@ function sanitizeKey(key: string): string {
 /**
  * Generate a safe filename from a key
  */
-function getSafeFilename(key: string, options: ExtractOptions): string {
-  const sanitized = options.sanitize !== false ? sanitizeKey(key) : key;
+function getSafeFilename(key: string, sanitize: boolean): string {
+  const sanitized = sanitize !== false ? sanitizeKey(key) : key;
 
   const maxLen = 200;
   const safeName = sanitized.length > maxLen ? sanitized.slice(0, maxLen) : sanitized;
@@ -67,6 +67,28 @@ async function atomicWrite(filepath: string, content: string): Promise<void> {
 }
 
 /**
+ * Recursively clean a directory
+ */
+async function cleanDirectory(dir: string): Promise<void> {
+  if (!existsSync(dir)) {
+    return;
+  }
+
+  const entries = await readdir(dir, { withFileTypes: true });
+
+  for (const entry of entries) {
+    const fullPath = `${dir}/${entry.name}`;
+
+    if (entry.isDirectory()) {
+      await cleanDirectory(fullPath);
+      await rmdir(fullPath);
+    } else {
+      await unlink(fullPath);
+    }
+  }
+}
+
+/**
  * Extract key-value pairs from large JSON file
  */
 export async function extractJson(options: ExtractOptions): Promise<void> {
@@ -74,12 +96,13 @@ export async function extractJson(options: ExtractOptions): Promise<void> {
     inputFile,
     outputDir = "output",
     concurrency = 8,
-    shardDepth = 2,
+    shardDepth = 0,
     sanitize = true,
     verbose = false,
   } = options;
 
   await mkdir(outputDir, { recursive: true });
+  await cleanDirectory(outputDir);
 
   let totalKeys = 0;
   let successCount = 0;
@@ -165,7 +188,7 @@ export async function extractJson(options: ExtractOptions): Promise<void> {
     const release = await acquire();
 
     try {
-      const safeFilename = getSafeFilename(key, { sanitize });
+      const safeFilename = getSafeFilename(key, sanitize);
       const shardPath = getShardPath(key, shardDepth);
       const outputPath = `${outputDir}/${shardPath}${safeFilename}`;
 
@@ -231,6 +254,13 @@ Examples:
   }
 
   const inputFile = args[0];
+
+  if (!inputFile) {
+    console.error(`Error: Input file not specified`);
+    console.log(`Run "bun run extract.ts --help" for usage information`);
+    process.exit(1);
+  }
+
   const options: ExtractOptions = { inputFile };
 
   // Parse options
@@ -238,11 +268,14 @@ Examples:
     const arg = args[i];
 
     if (arg === "--output" || arg === "-o") {
-      options.outputDir = args[++i];
+      const value = args[++i];
+      if (value !== undefined) options.outputDir = value;
     } else if (arg === "--concurrency" || arg === "-c") {
-      options.concurrency = parseInt(args[++i], 10);
+      const value = args[++i];
+      if (value !== undefined) options.concurrency = parseInt(value, 10);
     } else if (arg === "--shard-depth" || arg === "-s") {
-      options.shardDepth = parseInt(args[++i], 10);
+      const value = args[++i];
+      if (value !== undefined) options.shardDepth = parseInt(value, 10);
     } else if (arg === "--no-sanitize") {
       options.sanitize = false;
     } else if (arg === "--verbose" || arg === "-v") {
